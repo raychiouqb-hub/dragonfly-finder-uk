@@ -73,6 +73,7 @@ with st.sidebar:
     st.header('Search settings'); origin=st.text_input('Starting place','Battersea, London'); radius=st.slider('Radius (km)',5,250,50); years=st.slider('Years of records',1,10,5); accuracy=st.slider('Maximum GPS uncertainty (m)',25,500,100); cluster=st.slider('Site clustering distance (m)',100,1000,300); grade=st.checkbox('Research Grade only',True); sort=st.radio('Rank by',['Balanced','Reliability','Distance']); limit=st.slider('Maximum records to retrieve',200,5000,2000,200)
 if st.button('Find photography sites',type='primary'):
     st.session_state.pop('result',None)
+    st.session_state['map_search_id']=st.session_state.get('map_search_id',0)+1
     try:
         center=geocode(origin)
         if center is None: st.error('Starting place not found.'); st.stop()
@@ -108,10 +109,24 @@ for k,g in df.groupby('site'):
     sites.append(dict(site=int(k),lat=lat,lon=lon,km=d,score=float(score),years=n,days=days,observers=users,records=len(g),latest=g.day.max().date().isoformat()))
 s=pd.DataFrame(sites); s['balanced']=s.score-30*s.km/radius; s=s.sort_values({'Balanced':'balanced','Reliability':'score','Distance':'km'}[sort],ascending=sort=='Distance').reset_index(drop=True); s['rank']=s.index+1
 st.subheader('Photography sites'); st.caption('Heuristic reliability, not probability of finding a dragonfly. Distances are straight-line. Clusters may merge adjacent habitats. Public access is not verified.')
-m=folium.Map(location=[a,b],zoom_start=9); folium.Marker([a,b],tooltip='Starting place',icon=folium.Icon(color='blue')).add_to(m)
-for r in s.head(100).itertuples(): folium.Marker([r.lat,r.lon],tooltip=f'Site {r.rank} · {r.score:.0f}/100',popup=folium.Popup(f'<a href="{maps(r.lat,r.lon)}" target="_blank">Google Maps</a>',max_width=250),icon=folium.Icon(color='green')).add_to(m)
-st_folium(m,height=480,use_container_width=True,returned_objects=[])
-st.dataframe(s[['rank','km','score','years','days','observers','records','latest']].round(1),hide_index=True,use_container_width=True)
+st.caption('Tap a row in the ranking to zoom to that site on the map below. Tap the selected row again to return to the overview.')
+search_id=st.session_state.get('map_search_id',0)
+event=st.dataframe(s[['rank','km','score','years','days','observers','records','latest']].round(1),hide_index=True,use_container_width=True,on_select='rerun',selection_mode='single-row',key=f'ranking_{search_id}_{name}')
+selected=event.selection.rows
+focus=s.iloc[selected[0]] if selected and selected[0]<len(s) else None
+m=folium.Map(location=[float(focus.lat),float(focus.lon)] if focus is not None else [a,b],zoom_start=16 if focus is not None else 9)
+folium.Marker([a,b],tooltip='Starting place',icon=folium.Icon(color='blue')).add_to(m)
+visible=s.head(100)
+if focus is not None and focus['rank']>100: visible=pd.concat([visible,s.iloc[[selected[0]]]])
+for r in visible.itertuples():
+    active=focus is not None and r.site==focus.site
+    folium.Marker([r.lat,r.lon],tooltip=f'Site {r.rank} · {r.score:.0f}/100',popup=folium.Popup(f'Site {r.rank}<br><a href="{maps(r.lat,r.lon)}" target="_blank">Google Maps</a>',max_width=250),icon=folium.Icon(color='red' if active else 'green')).add_to(m)
+    if active: folium.CircleMarker([r.lat,r.lon],radius=16,color='#d62728',fill=False,weight=3).add_to(m)
+if focus is not None:
+    st.success(f"Selected site {int(focus['rank'])} · {focus.km:.1f} km · reliability {focus.score:.0f}/100")
+    st.link_button('Navigate to selected site in Google Maps',maps(focus.lat,focus.lon))
+else: st.caption('Overview: up to 100 highest-ranked sites. Select any ranking row to view its location.')
+st_folium(m,height=480,use_container_width=True,returned_objects=[],key=f'map_{search_id}_{name}_{int(focus.site) if focus is not None else "overview"}')
 for r in s.head(20).itertuples():
     with st.expander(f'Site {r.rank} · {r.km:.1f} km · reliability {r.score:.0f}/100'):
         st.write(f'{r.years} recorded years · {r.days} observation days · {r.observers} observers · latest {r.latest}')
