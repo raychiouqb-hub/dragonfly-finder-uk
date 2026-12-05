@@ -1,4 +1,5 @@
 import streamlit as st
+from streamlit_js_eval import get_geolocation
 import requests, pandas as pd, numpy as np
 from datetime import date
 from sklearn.cluster import DBSCAN
@@ -76,20 +77,42 @@ if not t:
 st.subheader('2. Find photography sites')
 st.success(f"Selected: {t.get('preferred_common_name') or t['name']} — {t['name']}")
 if st.button('← Change species'):
-    st.session_state['saved_settings']={k:st.session_state[k] for k in ('origin','radius','years','accuracy','cluster','grade','sort','limit') if k in st.session_state}
+    st.session_state['saved_settings']={k:st.session_state[k] for k in ('origin','radius','years','accuracy','cluster','grade','sort','limit','location_mode') if k in st.session_state}
     for key in ('selected_taxon','selected_name','result'):
         st.session_state.pop(key,None)
     st.rerun()
 for k,v in st.session_state.get('saved_settings',{}).items():
     if k not in st.session_state: st.session_state[k]=v
+location_mode=st.radio('Starting location',['Enter a place','Use my current location'],key='location_mode',horizontal=True)
+center_gps=None
+if location_mode=='Use my current location':
+    st.caption('Your browser will ask for permission. Coordinates are used for this search and sent to iNaturalist; they are not saved to a file.')
+    if st.button('Refresh GPS location'):
+        st.session_state.pop('gps_center',None)
+        st.session_state['gps_attempt']=st.session_state.get('gps_attempt',0)+1
+    if 'gps_center' not in st.session_state:
+        loc=get_geolocation(component_key=f"gps_{st.session_state.get('gps_attempt',0)}")
+        if isinstance(loc,dict) and isinstance(loc.get('coords'),dict):
+            coords=loc['coords']
+            try:
+                lat,lon=float(coords['latitude']),float(coords['longitude'])
+                if -90<=lat<=90 and -180<=lon<=180:
+                    st.session_state['gps_center']=(lat,lon)
+            except (KeyError,TypeError,ValueError): pass
+    center_gps=st.session_state.get('gps_center')
+    if center_gps is None: st.info('Waiting for location permission or GPS. If unavailable, allow location in Safari settings or select Enter a place.')
+    else: st.success(f'Current location: {center_gps[0]:.5f}, {center_gps[1]:.5f}')
+else:
+    st.session_state.pop('gps_center',None)
 with st.expander('Search settings',expanded=False):
     st.caption('Adjust your starting place, radius and observation filters.')
-    origin=st.text_input('Starting place','Battersea, London',key='origin'); radius=st.slider('Radius (km)',5,250,50,key='radius'); years=st.slider('Years of records',1,10,5,key='years'); accuracy=st.slider('Maximum GPS uncertainty (m)',25,500,100,key='accuracy'); cluster=st.slider('Site clustering distance (m)',100,1000,300,key='cluster'); grade=st.checkbox('Research Grade only',True,key='grade'); sort=st.radio('Rank by',['Balanced','Reliability','Distance'],key='sort'); limit=st.slider('Maximum records to retrieve',200,5000,2000,200,key='limit')
-if st.button('Find photography sites',type='primary'):
+    origin=st.text_input('Starting place','Battersea, London',key='origin',disabled=location_mode=='Use my current location'); radius=st.slider('Radius (km)',5,250,50,key='radius'); years=st.slider('Years of records',1,10,5,key='years'); accuracy=st.slider('Maximum GPS uncertainty (m)',25,500,100,key='accuracy'); cluster=st.slider('Site clustering distance (m)',100,1000,300,key='cluster'); grade=st.checkbox('Research Grade only',True,key='grade'); sort=st.radio('Rank by',['Balanced','Reliability','Distance'],key='sort'); limit=st.slider('Maximum records to retrieve',200,5000,2000,200,key='limit')
+if st.button('Find photography sites',type='primary',disabled=location_mode=='Use my current location' and center_gps is None):
     st.session_state.pop('result',None)
     st.session_state['map_search_id']=st.session_state.get('map_search_id',0)+1
     try:
-        center=geocode(origin)
+        center=center_gps if location_mode=='Use my current location' else geocode(origin)
+        if location_mode=='Use my current location': origin='Current GPS location'
         if center is None: st.error('Starting place not found.'); st.stop()
         a,b=center; today=date.today(); start=date(today.year-years+1,1,1)
         params={'taxon_id':t['id'],'lat':a,'lng':b,'radius':radius,'d1':start.isoformat(),'d2':today.isoformat(),'geo':'true','per_page':200,'order_by':'observed_on','order':'desc','place_id':6857}
@@ -164,13 +187,5 @@ if focus is not None:
         if len(photographed)>count: st.caption('Increase the photograph count above to browse more records.')
 else:
     st.info('Select a ranked site to see its observation photographs directly below the map.')
-for r in s.head(20).itertuples():
-    with st.expander(f'Site {r.rank} · {r.km:.1f} km · reliability {r.score:.0f}/100'):
-        st.write(f'{r.years} recorded years · {r.days} observation days · {r.observers} observers · latest {r.latest}')
-        st.link_button('Open Google Maps',maps(r.lat,r.lon)); st.caption(f'{r.lat:.6f}, {r.lon:.6f} — representative public observation')
-        for o in df[df.site==r.site].sort_values('day',ascending=False).head(6).itertuples():
-            c1,c2=st.columns([1,3]);
-            if o.photo: c1.image(o.photo.replace('square','medium'))
-            c2.markdown(f'[{o.day.date()} — original observation]({o.url}) · GPS ±{o.accuracy} m')
 s['google_maps']=[maps(r.lat,r.lon) for r in s.itertuples()]; st.download_button('Export all sites (CSV)',s.to_csv(index=False),'dragonfly_sites.csv','text/csv')
 st.caption('Data: iNaturalist contributors. Photos link to original records; verify identification yourself. Respect access restrictions and sensitive habitats.')

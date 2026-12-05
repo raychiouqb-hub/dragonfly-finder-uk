@@ -5,3 +5,5 @@ numpy
 scikit-learn
 folium
 streamlit-folium
+
+streamlit-js-eval==0.1.7
