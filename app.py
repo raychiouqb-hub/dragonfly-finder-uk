@@ -39,38 +39,52 @@ def lookup_species(name):
     results=get('/taxa/autocomplete',{'q':name,'taxon_id':47792,'per_page':15})['results']
     return next((x for x in results if x.get('rank')=='species' and x.get('name','').lower()==name.lower()),None)
 
-st.subheader('1. Choose your species')
-mode=st.radio('Selection method',['Browse photographs','Search by name'],horizontal=True)
-if mode=='Browse photographs':
-    group=st.selectbox('Species group',list(CATALOGUE))
-    if st.session_state.get('selected_name'): st.caption('Selected: '+st.session_state.selected_name)
-    for common,scientific in CATALOGUE[group]:
-        try: taxon=lookup_species(scientific)
-        except requests.RequestException: taxon=None
-        c1,c2=st.columns([1,3])
-        photo=(taxon or {}).get('default_photo') or {}
-        if photo.get('medium_url') or photo.get('square_url'):
-            c1.image(photo.get('medium_url') or photo.get('square_url'),width=100)
-            if photo.get('attribution'): c1.caption(photo['attribution'])
-        else: c1.caption('Photo unavailable')
-        c2.markdown(f'**{common}**  \n*{scientific}*')
-        if c2.button('Select',key='pick_'+scientific,disabled=taxon is None):
-            st.session_state.selected_taxon=taxon
-            st.session_state.selected_name=scientific
+t=st.session_state.get('selected_taxon')
+if not t:
+    st.subheader('1. Choose your species')
+    mode=st.radio('Selection method',['Browse photographs','Search by name'],horizontal=True)
+    if mode=='Browse photographs':
+        group=st.selectbox('Species group',list(CATALOGUE))
+        for common,scientific in CATALOGUE[group]:
+            try: taxon=lookup_species(scientific)
+            except requests.RequestException: taxon=None
+            c1,c2=st.columns([1,3])
+            photo=(taxon or {}).get('default_photo') or {}
+            if photo.get('medium_url') or photo.get('square_url'):
+                c1.image(photo.get('medium_url') or photo.get('square_url'),width=100)
+                if photo.get('attribution'): c1.caption(photo['attribution'])
+            else: c1.caption('Photo unavailable')
+            c2.markdown(f'**{common}**  \n*{scientific}*')
+            if c2.button('Select',key='pick_'+scientific,disabled=taxon is None):
+                st.session_state.selected_taxon=taxon
+                st.session_state.selected_name=scientific
+                st.session_state.pop('result',None)
+                st.rerun()
+    else:
+        query=st.text_input('Common or scientific name')
+        try: taxa=get('/taxa/autocomplete',{'q':query,'taxon_id':47792,'per_page':15})['results'] if len(query)>2 else []
+        except Exception as e: st.error(f'Species lookup failed: {e}'); st.stop()
+        taxa=[x for x in taxa if x.get('rank')=='species']
+        candidate=st.selectbox('Confirm species',taxa,format_func=lambda x:f"{x.get('preferred_common_name') or x['name']} — {x['name']}") if taxa else None
+        if candidate and st.button('Select species',type='primary'):
+            st.session_state.selected_taxon=candidate
+            st.session_state.selected_name=candidate['name']
             st.session_state.pop('result',None)
             st.rerun()
-    t=st.session_state.get('selected_taxon')
-else:
-    query=st.text_input('Common or scientific name')
-    try: taxa=get('/taxa/autocomplete',{'q':query,'taxon_id':47792,'per_page':15})['results'] if len(query)>2 else []
-    except Exception as e: st.error(f'Species lookup failed: {e}'); st.stop()
-    taxa=[x for x in taxa if x.get('rank')=='species']
-    t=st.selectbox('Confirm species',taxa,format_func=lambda x:f"{x.get('preferred_common_name') or x['name']} — {x['name']}") if taxa else None
-if not t: st.info('Select a species to continue.'); st.stop()
+    st.info('Select a species to continue.')
+    st.stop()
 st.subheader('2. Find photography sites')
 st.success(f"Selected: {t.get('preferred_common_name') or t['name']} — {t['name']}")
-with st.sidebar:
-    st.header('Search settings'); origin=st.text_input('Starting place','Battersea, London'); radius=st.slider('Radius (km)',5,250,50); years=st.slider('Years of records',1,10,5); accuracy=st.slider('Maximum GPS uncertainty (m)',25,500,100); cluster=st.slider('Site clustering distance (m)',100,1000,300); grade=st.checkbox('Research Grade only',True); sort=st.radio('Rank by',['Balanced','Reliability','Distance']); limit=st.slider('Maximum records to retrieve',200,5000,2000,200)
+if st.button('← Change species'):
+    st.session_state['saved_settings']={k:st.session_state[k] for k in ('origin','radius','years','accuracy','cluster','grade','sort','limit') if k in st.session_state}
+    for key in ('selected_taxon','selected_name','result'):
+        st.session_state.pop(key,None)
+    st.rerun()
+for k,v in st.session_state.get('saved_settings',{}).items():
+    if k not in st.session_state: st.session_state[k]=v
+with st.expander('Search settings',expanded=False):
+    st.caption('Adjust your starting place, radius and observation filters.')
+    origin=st.text_input('Starting place','Battersea, London',key='origin'); radius=st.slider('Radius (km)',5,250,50,key='radius'); years=st.slider('Years of records',1,10,5,key='years'); accuracy=st.slider('Maximum GPS uncertainty (m)',25,500,100,key='accuracy'); cluster=st.slider('Site clustering distance (m)',100,1000,300,key='cluster'); grade=st.checkbox('Research Grade only',True,key='grade'); sort=st.radio('Rank by',['Balanced','Reliability','Distance'],key='sort'); limit=st.slider('Maximum records to retrieve',200,5000,2000,200,key='limit')
 if st.button('Find photography sites',type='primary'):
     st.session_state.pop('result',None)
     st.session_state['map_search_id']=st.session_state.get('map_search_id',0)+1
