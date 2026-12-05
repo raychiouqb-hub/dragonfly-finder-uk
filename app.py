@@ -23,13 +23,52 @@ def maps(a,b): return 'https://www.google.com/maps/search/?'+urlencode({'api':1,
 
 st.title('Dragonfly Finder UK')
 st.caption('Find repeat sightings, seasonal peaks and photography locations from public iNaturalist records.')
-query=st.text_input('Species name','Calopteryx splendens')
-try:
-    taxa=get('/taxa/autocomplete',{'q':query,'taxon_id':47792,'per_page':15})['results'] if len(query)>2 else []
-except Exception as e: st.error(f'Species lookup failed: {e}'); st.stop()
-taxa=[t for t in taxa if t.get('rank')=='species']
-if not taxa: st.info('Enter a dragonfly or damselfly species name.'); st.stop()
-t=st.selectbox('Confirm species',taxa,format_func=lambda t:f"{t.get('preferred_common_name') or t['name']} — {t['name']}")
+# Curated starter catalogue; additional species available via name search.
+CATALOGUE = {
+'Demoiselles': [('Banded Demoiselle','Calopteryx splendens'),('Beautiful Demoiselle','Calopteryx virgo')],
+'Emerald damselflies': [('Emerald Damselfly','Lestes sponsa'),('Scarce Emerald Damselfly','Lestes dryas'),('Willow Emerald Damselfly','Chalcolestes viridis')],
+'Other damselflies': [('Large Red Damselfly','Pyrrhosoma nymphula'),('Small Red Damselfly','Ceriagrion tenellum'),('Azure Damselfly','Coenagrion puella'),('Common Blue Damselfly','Enallagma cyathigerum'),('Blue-tailed Damselfly','Ischnura elegans'),('Scarce Blue-tailed Damselfly','Ischnura pumilio'),('Red-eyed Damselfly','Erythromma najas'),('Small Red-eyed Damselfly','Erythromma viridulum'),('Variable Damselfly','Coenagrion pulchellum'),('White-legged Damselfly','Platycnemis pennipes'),('Southern Damselfly','Coenagrion mercuriale'),('Northern Damselfly','Coenagrion hastulatum')],
+'Hawkers': [('Emperor Dragonfly','Anax imperator'),('Lesser Emperor','Anax parthenope'),('Southern Hawker','Aeshna cyanea'),('Brown Hawker','Aeshna grandis'),('Migrant Hawker','Aeshna mixta'),('Common Hawker','Aeshna juncea'),('Norfolk Hawker','Aeshna isoceles'),('Hairy Dragonfly','Brachytron pratense'),('Southern Migrant Hawker','Aeshna affinis')],
+'Clubtails and golden-rings': [('Common Clubtail','Gomphus vulgatissimus'),('Golden-ringed Dragonfly','Cordulegaster boltonii')],
+'Emerald dragonflies': [('Downy Emerald','Cordulia aenea'),('Brilliant Emerald','Somatochlora metallica'),('Northern Emerald','Somatochlora arctica')],
+'Chasers and skimmers': [('Broad-bodied Chaser','Libellula depressa'),('Four-spotted Chaser','Libellula quadrimaculata'),('Scarce Chaser','Libellula fulva'),('Black-tailed Skimmer','Orthetrum cancellatum'),('Keeled Skimmer','Orthetrum coerulescens')],
+'Darters': [('Common Darter','Sympetrum striolatum'),('Ruddy Darter','Sympetrum sanguineum'),('Black Darter','Sympetrum danae'),('Yellow-winged Darter','Sympetrum flaveolum'),('Red-veined Darter','Sympetrum fonscolombii'),('White-faced Darter','Leucorrhinia dubia')]
+}
+@st.cache_data(ttl=86400)
+def lookup_species(name):
+    results=get('/taxa/autocomplete',{'q':name,'taxon_id':47792,'per_page':15})['results']
+    return next((x for x in results if x.get('rank')=='species' and x.get('name','').lower()==name.lower()),None)
+
+st.subheader('1. Choose your species')
+mode=st.radio('Selection method',['Browse photographs','Search by name'],horizontal=True)
+if mode=='Browse photographs':
+    group=st.selectbox('Species group',list(CATALOGUE))
+    if st.session_state.get('selected_name'): st.caption('Selected: '+st.session_state.selected_name)
+    for common,scientific in CATALOGUE[group]:
+        try: taxon=lookup_species(scientific)
+        except requests.RequestException: taxon=None
+        c1,c2=st.columns([1,3])
+        photo=(taxon or {}).get('default_photo') or {}
+        if photo.get('medium_url') or photo.get('square_url'):
+            c1.image(photo.get('medium_url') or photo.get('square_url'),width=100)
+            if photo.get('attribution'): c1.caption(photo['attribution'])
+        else: c1.caption('Photo unavailable')
+        c2.markdown(f'**{common}**  \n*{scientific}*')
+        if c2.button('Select',key='pick_'+scientific,disabled=taxon is None):
+            st.session_state.selected_taxon=taxon
+            st.session_state.selected_name=scientific
+            st.session_state.pop('result',None)
+            st.rerun()
+    t=st.session_state.get('selected_taxon')
+else:
+    query=st.text_input('Common or scientific name')
+    try: taxa=get('/taxa/autocomplete',{'q':query,'taxon_id':47792,'per_page':15})['results'] if len(query)>2 else []
+    except Exception as e: st.error(f'Species lookup failed: {e}'); st.stop()
+    taxa=[x for x in taxa if x.get('rank')=='species']
+    t=st.selectbox('Confirm species',taxa,format_func=lambda x:f"{x.get('preferred_common_name') or x['name']} — {x['name']}") if taxa else None
+if not t: st.info('Select a species to continue.'); st.stop()
+st.subheader('2. Find photography sites')
+st.success(f"Selected: {t.get('preferred_common_name') or t['name']} — {t['name']}")
 with st.sidebar:
     st.header('Search settings'); origin=st.text_input('Starting place','Battersea, London'); radius=st.slider('Radius (km)',5,250,50); years=st.slider('Years of records',1,10,5); accuracy=st.slider('Maximum GPS uncertainty (m)',25,500,100); cluster=st.slider('Site clustering distance (m)',100,1000,300); grade=st.checkbox('Research Grade only',True); sort=st.radio('Rank by',['Balanced','Reliability','Distance']); limit=st.slider('Maximum records to retrieve',200,5000,2000,200)
 if st.button('Find photography sites',type='primary'):
@@ -52,7 +91,7 @@ if st.button('Find photography sites',type='primary'):
                 if not obs or fetched>=total: break
         st.session_state.result=(rows,total,fetched,center,t['name'],sort,cluster,years,radius,origin)
     except Exception as e: st.error(f'Live search failed: {e}'); st.stop()
-if 'result' not in st.session_state: st.stop()
+if 'result' not in st.session_state or st.session_state.result[4]!=t['name']: st.stop()
 rows,total,fetched,(a,b),name,sort,cluster,years,radius,origin=st.session_state.result
 st.subheader(name); st.caption(f'{origin} · {radius} km · {years} calendar years including current year')
 st.write(f'{len(rows)} eligible records from {fetched} retrieved / {total} matching records.')
