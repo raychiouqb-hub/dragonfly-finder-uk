@@ -102,7 +102,7 @@ if st.button('Find photography sites',type='primary'):
                     if o.get('obscured') or o.get('geoprivacy') in ('obscured','private') or o.get('taxon_geoprivacy') in ('obscured','private'): continue
                     g=o.get('geojson'); acc=o.get('positional_accuracy'); dt=o.get('observed_on'); u=o.get('user') or {}
                     if not g or acc is None or acc>accuracy or not dt or not u.get('id'): continue
-                    x,y=g['coordinates']; rows.append(dict(id=o['id'],lat=y,lon=x,day=dt,user=u['id'],accuracy=acc,photo=(o.get('photos') or [{}])[0].get('url'),url=f"https://www.inaturalist.org/observations/{o['id']}"))
+                    x,y=g['coordinates']; rows.append(dict(id=o['id'],lat=y,lon=x,day=dt,user=u['id'],accuracy=acc,photo=(o.get('photos') or [{}])[0].get('url'),attribution=(o.get('photos') or [{}])[0].get('attribution'),observer=u.get('login'),url=f"https://www.inaturalist.org/observations/{o['id']}"))
                 if not obs or fetched>=total: break
         st.session_state.result=(rows,total,fetched,center,t['name'],sort,cluster,years,radius,origin)
     except Exception as e: st.error(f'Live search failed: {e}'); st.stop()
@@ -123,7 +123,7 @@ for k,g in df.groupby('site'):
     sites.append(dict(site=int(k),lat=lat,lon=lon,km=d,score=float(score),years=n,days=days,observers=users,records=len(g),latest=g.day.max().date().isoformat()))
 s=pd.DataFrame(sites); s['balanced']=s.score-30*s.km/radius; s=s.sort_values({'Balanced':'balanced','Reliability':'score','Distance':'km'}[sort],ascending=sort=='Distance').reset_index(drop=True); s['rank']=s.index+1
 st.subheader('Photography sites'); st.caption('Heuristic reliability, not probability of finding a dragonfly. Distances are straight-line. Clusters may merge adjacent habitats. Public access is not verified.')
-st.caption('Tap a row in the ranking to zoom to that site on the map below. Tap the selected row again to return to the overview.')
+st.caption('Tap a row in the ranking to zoom to that site and show its observation photographs below the map. Tap the selected row again to return to the overview.')
 search_id=st.session_state.get('map_search_id',0)
 event=st.dataframe(s[['rank','km','score','years','days','observers','records','latest']].round(1),hide_index=True,use_container_width=True,on_select='rerun',selection_mode='single-row',key=f'ranking_{search_id}_{name}')
 selected=event.selection.rows
@@ -141,6 +141,29 @@ if focus is not None:
     st.link_button('Navigate to selected site in Google Maps',maps(focus.lat,focus.lon))
 else: st.caption('Overview: up to 100 highest-ranked sites. Select any ranking row to view its location.')
 st_folium(m,height=480,use_container_width=True,returned_objects=[],key=f'map_{search_id}_{name}_{int(focus.site) if focus is not None else "overview"}')
+if focus is not None:
+    st.subheader(f"Observation photographs — Site {int(focus['rank'])}")
+    site_obs=df[df.site==focus.site].sort_values('day',ascending=False).drop_duplicates('id')
+    photographed=site_obs[site_obs.photo.notna() & site_obs.photo.ne('')]
+    st.caption(f"{len(photographed)} photographed observations among {len(site_obs)} eligible records at this site. Most recent first.")
+    if photographed.empty:
+        st.info('No photographs available for this site in the retrieved records.')
+    else:
+        count=st.select_slider('Photographs to show',options=[6,12,24,48,96],value=6,key=f'gallery_count_{search_id}_{name}_{int(focus.site)}')
+        for offset in range(0,min(count,len(photographed)),2):
+            cols=st.columns(2)
+            for col,o in zip(cols,photographed.iloc[offset:min(offset+2,count)].itertuples()):
+                with col:
+                    st.image(o.photo.replace('/square.','/medium.'),use_container_width=True)
+                    st.markdown(f"**{o.day.date()}** · GPS ±{o.accuracy} m")
+                    attribution=getattr(o,'attribution',None)
+                    observer=getattr(o,'observer',None)
+                    if isinstance(attribution,str) and attribution: st.caption(attribution)
+                    elif isinstance(observer,str) and observer: st.caption(f'Observer: {observer}')
+                    st.markdown(f'[View original observation]({o.url})')
+        if len(photographed)>count: st.caption('Increase the photograph count above to browse more records.')
+else:
+    st.info('Select a ranked site to see its observation photographs directly below the map.')
 for r in s.head(20).itertuples():
     with st.expander(f'Site {r.rank} · {r.km:.1f} km · reliability {r.score:.0f}/100'):
         st.write(f'{r.years} recorded years · {r.days} observation days · {r.observers} observers · latest {r.latest}')
